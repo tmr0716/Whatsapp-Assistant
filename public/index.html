@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WhatsApp Assistant — Neon Command</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge">💬</div>
+        <div>
+          <div class="brand-name">WA Assistant</div>
+          <div class="brand-sub">FAQs • Orders • Bookings</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-tab="chat">Live Chat</button>
+        <button class="nav-item" data-tab="orders">Orders</button>
+        <button class="nav-item" data-tab="bookings">Bookings</button>
+        <button class="nav-item" data-tab="faqs">FAQs & Catalog</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <span class="status-dot"></span>
+        <span>24/7 Active • MySQL + Gemini</span>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="top-header">
+        <div>
+          <h1>WhatsApp Business Assistant</h1>
+          <p class="subtitle">Automate FAQs, orders, and bookings 24/7.</p>
+        </div>
+        <span class="pill">Neon Mode</span>
+      </header>
+
+      <div class="stats-grid">
+        <div class="stat-card cyan">
+          <div class="stat-value" id="stat-orders">0</div>
+          <div class="stat-label">Orders logged</div>
+        </div>
+        <div class="stat-card violet">
+          <div class="stat-value" id="stat-bookings">0</div>
+          <div class="stat-label">Bookings scheduled</div>
+        </div>
+        <div class="stat-card amber">
+          <div class="stat-value" id="stat-faqs">0</div>
+          <div class="stat-label">Active FAQs</div>
+        </div>
+      </div>
+
+      <!-- LIVE CHAT -->
+      <section class="tab-panel active" id="tab-chat">
+        <div class="panel">
+          <h2>WhatsApp Simulator</h2>
+          <div class="phone-bar">
+            <input type="text" id="sim-phone" value="+91 98765 43210" placeholder="Customer phone" />
+          </div>
+          <div id="chat-feed" class="chat-feed"></div>
+          <form id="chat-form" class="inline-form">
+            <input type="text" id="chat-input" placeholder="Ask about stock, delivery charges, or place an order..." required />
+            <button type="submit" class="btn btn-neon">Send</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- ORDERS -->
+      <section class="tab-panel" id="tab-orders">
+        <div class="panel">
+          <h2>Create Order</h2>
+          <form id="order-form" class="grid-form">
+            <input type="text" id="o-phone" placeholder="Customer phone (+91...)" required />
+            <input type="text" id="o-item" placeholder="Product name" required />
+            <input type="number" id="o-qty" value="1" min="1" required />
+            <button type="submit" class="btn btn-neon">Log Order</button>
+          </form>
+        </div>
+        <div class="panel">
+          <h2>Recent Orders</h2>
+          <div id="orders-list" class="stack-list"></div>
+        </div>
+      </section>
+
+      <!-- BOOKINGS -->
+      <section class="tab-panel" id="tab-bookings">
+        <div class="panel">
+          <h2>New Booking</h2>
+          <form id="booking-form" class="grid-form">
+            <input type="text" id="b-phone" placeholder="Customer phone (+91...)" required />
+            <input type="text" id="b-service" placeholder="Service / appointment" required />
+            <input type="text" id="b-slot" placeholder="Slot (e.g. Tomorrow 11:00 AM)" class="span-2" required />
+            <button type="submit" class="btn btn-neon span-2">Confirm Booking</button>
+          </form>
+        </div>
+        <div class="panel">
+          <h2>Scheduled Bookings</h2>
+          <div id="bookings-list" class="stack-list"></div>
+        </div>
+      </section>
+
+      <!-- FAQS & CATALOG -->
+      <section class="tab-panel" id="tab-faqs">
+        <div class="two-col">
+          <div class="panel">
+            <h2>Add FAQ</h2>
+            <form id="faq-form" class="stack-form">
+              <input type="text" id="f-question" placeholder="Question (e.g. Refund timeline)" required />
+              <textarea id="f-answer" rows="3" placeholder="Assistant answer..." required></textarea>
+              <button type="submit" class="btn btn-neon">Save FAQ</button>
+            </form>
+            <div id="faqs-list" class="stack-list mt-12"></div>
+          </div>
+
+          <div class="panel">
+            <h2>Product Stock & Pricing</h2>
+            <div id="products-list" class="stack-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
