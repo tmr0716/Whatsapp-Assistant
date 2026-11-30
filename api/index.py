@@ -1,11 +1,10 @@
 import os
 import json
-from typing import Optional
+from typing import Optional, Any
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-import pymysql
-from pymysql.cursors import DictCursor
+import httpx
 from google import genai
 from dotenv import load_dotenv
 
@@ -20,30 +19,73 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+DEFAULT_STORE: dict[str, Any] = {
+    "faqs": [
+        {"id": 1, "question": "Delivery charges", "answer": "Free delivery on orders above ₹499. Standard delivery is ₹49."},
+        {"id": 2, "question": "Working hours", "answer": "Assistant works 24/7; live support is Mon–Sat, 9 AM to 7 PM."},
+        {"id": 3, "question": "Return policy", "answer": "Unused items can be returned or exchanged within 7 days of delivery."},
+    ],
+    "products": [
+        {"id": 1, "name": "Classic Studio Hoodie", "price_inr": 1299, "stock_count": 18},
+        {"id": 2, "name": "Minimal Desk Mat", "price_inr": 599, "stock_count": 25},
+        {"id": 3, "name": "Smart Bottle 750ml", "price_inr": 799, "stock_count": 12},
+    ],
+    "orders": [],
+    "bookings": [],
+    "chats": [],
+}
 
-def get_db_connection():
-    host = os.getenv("DB_HOST")
-    user = os.getenv("DB_USER")
-    password = os.getenv("DB_PASSWORD")
-    database = os.getenv("DB_NAME", "whatsapp_assistant")
-    port = int(os.getenv("DB_PORT", "4000"))
+MEMORY_FALLBACK: dict[str, Any] = json.loads(json.dumps(DEFAULT_STORE))
 
-    if not all([host, user, password]):
-        raise HTTPException(
-            status_code=500,
-            detail="Missing MySQL env vars (DB_HOST, DB_USER, DB_PASSWORD).",
+
+def _redis_configured() -> bool:
+    return bool(os.getenv("UPSTASH_REDIS_REST_URL") and os.getenv("UPSTASH_REDIS_REST_TOKEN"))
+
+
+def load_store() -> dict[str, Any]:
+    if not _redis_configured():
+        return MEMORY_FALLBACK
+
+    url = os.environ["UPSTASH_REDIS_REST_URL"].rstrip("/")
+    token = os.environ["UPSTASH_REDIS_REST_TOKEN"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    with httpx.Client(timeout=10.0) as client:
+        res = client.get(f"{url}/get/wa_assistant_store", headers=headers)
+        res.raise_for_status()
+        raw = res.json().get("result")
+
+    if not raw:
+        save_store(DEFAULT_STORE)
+        return json.loads(json.dumps(DEFAULT_STORE))
+
+    data = json.loads(raw) if isinstance(raw, str) else raw
+    for k, v in DEFAULT_STORE.items():
+        data.setdefault(k, json.loads(json.dumps(v)))
+    return data
+
+
+def save_store(data: dict[str, Any]) -> None:
+    if not _redis_configured():
+        MEMORY_FALLBACK.clear()
+        MEMORY_FALLBACK.update(data)
+        return
+
+    url = os.environ["UPSTASH_REDIS_REST_URL"].rstrip("/")
+    token = os.environ["UPSTASH_REDIS_REST_TOKEN"]
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+    with httpx.Client(timeout=10.0) as client:
+        res = client.post(
+            f"{url}/set/wa_assistant_store",
+            headers=headers,
+            json=json.dumps(data),
         )
+        res.raise_for_status()
 
-    return pymysql.connect(
-        host=host,
-        user=user,
-        password=password,
-        database=database,
-        port=port,
-        cursorclass=DictCursor,
-        ssl={"ssl": {}} if os.getenv("DB_SSL", "true").lower() == "true" else None,
-        autocommit=True,
-    )
+
+def _next_id(items: list[dict[str, Any]]) -> int:
+    return (max((int(x.get("id", 0)) for x in items), default=0)) + 1
 
 
 class MessageRequest(BaseModel):
@@ -70,7 +112,7 @@ class FaqCreate(BaseModel):
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "storage": "upstash_redis" if _redis_configured() else "memory_fallback"}
 
 
 @app.get("/api/webhook/whatsapp")
@@ -79,7 +121,7 @@ def verify_webhook(
     hub_verify_token: Optional[str] = Query(default=None, alias="hub.verify_token"),
     hub_challenge: Optional[str] = Query(default=None, alias="hub.challenge"),
 ):
-    expected_token = os.getenv("WHATSAPP_VERIFY_TOKEN", "chiefos_verify_token")
+    expected_token = os.getenv("WHATSAPP_VERIFY_TOKEN", "wa_verify_token")
     if hub_mode == "subscribe" and hub_verify_token == expected_token and hub_challenge:
         return int(hub_challenge) if hub_challenge.isdigit() else hub_challenge
     raise HTTPException(status_code=403, detail="Webhook verification failed")
@@ -87,38 +129,25 @@ def verify_webhook(
 
 @app.get("/api/dashboard")
 def get_dashboard():
-    conn = get_db_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT * FROM orders ORDER BY id DESC")
-            orders = cur.fetchall()
+    store = load_store()
+    orders = list(reversed(store["orders"]))
+    bookings = list(reversed(store["bookings"]))
+    faqs = store["faqs"]
+    products = store["products"]
+    chats = store["chats"][-60:]
 
-            cur.execute("SELECT * FROM bookings ORDER BY id DESC")
-            bookings = cur.fetchall()
-
-            cur.execute("SELECT * FROM business_faqs ORDER BY id ASC")
-            faqs = cur.fetchall()
-
-            cur.execute("SELECT * FROM products ORDER BY id ASC")
-            products = cur.fetchall()
-
-            cur.execute("SELECT * FROM chat_logs ORDER BY id ASC LIMIT 60")
-            chats = cur.fetchall()
-
-        return {
-            "stats": {
-                "orders_count": len(orders),
-                "bookings_count": len(bookings),
-                "faqs_count": len(faqs),
-            },
-            "orders": orders,
-            "bookings": bookings,
-            "faqs": faqs,
-            "products": products,
-            "chats": chats,
-        }
-    finally:
-        conn.close()
+    return {
+        "stats": {
+            "orders_count": len(orders),
+            "bookings_count": len(bookings),
+            "faqs_count": len(faqs),
+        },
+        "orders": orders,
+        "bookings": bookings,
+        "faqs": faqs,
+        "products": products,
+        "chats": chats,
+    }
 
 
 @app.post("/api/chat/simulate")
@@ -132,100 +161,90 @@ def simulate_whatsapp_message(payload: MessageRequest):
     if not api_key:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY is not configured")
 
-    conn = get_db_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO chat_logs (customer_phone, sender_role, message_text) VALUES (%s, 'customer', %s)",
-                (phone, user_msg),
-            )
-            cur.execute("SELECT question, answer FROM business_faqs")
-            faqs = cur.fetchall()
-            cur.execute("SELECT name, price_inr, stock_count FROM products")
-            products = cur.fetchall()
+    store = load_store()
+    store["chats"].append({
+        "id": _next_id(store["chats"]),
+        "customer_phone": phone,
+        "sender_role": "customer",
+        "message_text": user_msg,
+    })
 
-        prompt = f"""
+    prompt = f"""
 You are a helpful 24/7 WhatsApp Business Assistant.
-Answer customer questions concisely in WhatsApp style, check stock/pricing from products, and help with orders or bookings.
+Answer customer questions concisely in WhatsApp style using the FAQs and product catalog below.
 
 FAQS:
-{json.dumps(faqs)}
+{json.dumps(store["faqs"])}
 
 PRODUCTS:
-{json.dumps(products)}
+{json.dumps(store["products"])}
 
 CUSTOMER MESSAGE ({phone}):
 "{user_msg}"
 
 Reply clearly and politely in 2-4 short sentences.
 """
-        client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-        )
-        reply_text = (response.text or "").strip() or "Thanks for reaching out! How can I help with FAQs, orders, or bookings?"
+    client = genai.Client(api_key=api_key)
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+    )
+    reply_text = (response.text or "").strip() or "Thanks for reaching out! How can I help with FAQs, orders, or bookings?"
 
-        with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO chat_logs (customer_phone, sender_role, message_text) VALUES (%s, 'assistant', %s)",
-                (phone, reply_text),
-            )
+    store["chats"].append({
+        "id": _next_id(store["chats"]),
+        "customer_phone": phone,
+        "sender_role": "assistant",
+        "message_text": reply_text,
+    })
+    save_store(store)
 
-        return {"reply": reply_text}
-    finally:
-        conn.close()
+    return {"reply": reply_text}
 
 
 @app.post("/api/orders")
 def create_order(payload: OrderCreate):
     qty = max(1, payload.quantity)
-    conn = get_db_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT price_inr FROM products WHERE LOWER(name) = LOWER(%s) LIMIT 1", (payload.item_name,))
-            prod = cur.fetchone()
-            unit_price = prod["price_inr"] if prod else 499
-            total = unit_price * qty
+    store = load_store()
+    matched = next((p for p in store["products"] if p["name"].lower() == payload.item_name.strip().lower()), None)
+    unit_price = int(matched["price_inr"]) if matched else 499
 
-            cur.execute(
-                "INSERT INTO orders (customer_phone, item_name, quantity, total_inr, status) VALUES (%s, %s, %s, %s, 'Confirmed')",
-                (payload.customer_phone, payload.item_name, qty, total),
-            )
-            new_id = cur.lastrowid
-            cur.execute("SELECT * FROM orders WHERE id = %s", (new_id,))
-            return cur.fetchone()
-    finally:
-        conn.close()
+    order = {
+        "id": _next_id(store["orders"]),
+        "customer_phone": payload.customer_phone.strip(),
+        "item_name": payload.item_name.strip(),
+        "quantity": qty,
+        "total_inr": unit_price * qty,
+        "status": "Confirmed",
+    }
+    store["orders"].append(order)
+    save_store(store)
+    return order
 
 
 @app.post("/api/bookings")
 def create_booking(payload: BookingCreate):
-    conn = get_db_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO bookings (customer_phone, service_name, slot_time, status) VALUES (%s, %s, %s, 'Booked')",
-                (payload.customer_phone, payload.service_name, payload.slot_time),
-            )
-            new_id = cur.lastrowid
-            cur.execute("SELECT * FROM bookings WHERE id = %s", (new_id,))
-            return cur.fetchone()
-    finally:
-        conn.close()
+    store = load_store()
+    booking = {
+        "id": _next_id(store["bookings"]),
+        "customer_phone": payload.customer_phone.strip(),
+        "service_name": payload.service_name.strip(),
+        "slot_time": payload.slot_time.strip(),
+        "status": "Booked",
+    }
+    store["bookings"].append(booking)
+    save_store(store)
+    return booking
 
 
 @app.post("/api/faqs")
 def create_faq(payload: FaqCreate):
-    conn = get_db_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO business_faqs (question, answer) VALUES (%s, %s)",
-                (payload.question, payload.answer),
-            )
-            new_id = cur.lastrowid
-            cur.execute("SELECT * FROM business_faqs WHERE id = %s", (new_id,))
-            return cur.fetchone()
-    finally:
-        conn.close()
+    store = load_store()
+    faq = {
+        "id": _next_id(store["faqs"]),
+        "question": payload.question.strip(),
+        "answer": payload.answer.strip(),
+    }
+    store["faqs"].append(faq)
+    save_store(store)
+    return faq
